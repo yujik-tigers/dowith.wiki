@@ -36,3 +36,196 @@ RTR 방식을 적용하면, 클라이언트가 보낸 Refresh Token이 악의적
 서버가 클라이언트에게 보낸 Refresh Token이 탈취된 경우에는 유효한 토큰이므로 사용될 수 있지만 클라이언트가 Access Token이 만료되어 요청을 하는 시점엔 탈취된 Refresh Token이 무효화되므로 상대적으로 안전합니다. <br/>
 사용자가 사이트를 사용하는 동안에 Refresh Token의 유효 기간이 계속해서 갱신되기에 사용 도중 로그인을 다시 해야하는 불편함이 없습니다.<br/>
 
+<br/>
+
+# 전체적인 로그인 과정
+
+<img width="1000" alt="image" src="https://github.com/user-attachments/assets/4c819134-6fb7-4952-8c5b-300e8ec015f1">
+
+
+<br/>
+
+# 쿼리 테스트
+
+_테스트한 쿼리_
+
+``` sql
+SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '84009008787';
+```
+
+사용자 정보를 가져오기 위한 쿼리로, OAuth Proiver와 OAuth 결과로 알아낸 User ID를 조건으로 사용하여 검색합니다.
+
+<br/>
+
+## Case 1. 균등한 사용자 100,000명 (Google 50,000명 / Kakao 50,000명)
+
+### 인덱스가 존재하지 않는 경우
+
+_실행한 EXPLAIN_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '45001055063';
+```
+
+![image](https://github.com/user-attachments/assets/f0787d9a-cfcf-47f3-87c2-9432368e778f)
+
+> SIMPLE: 서브쿼리나 UNION 없이 단순 SELECT임을 의미  
+> ALL: full table scan  
+> rows: 옵티마이저가 예측한 읽어야 할 행의 수, member 테이블의 전체 행 수일 가능성이 높음  
+> filtered: 쿼리 조건을 만족하는 행의 비율로, 읽은 행의 1%만이 최종 결과로 반환될 것으로 예측함  
+> Extra: WHERE 조건을 사용하여 필터링했음을 의미함  
+
+실행 계획 결과 : **Full Table Scan**이 수행될 것으로 예상했습니다.
+
+<br/>
+
+_실행한 EXPLAIN ANALYZE_
+``` sql
+EXPLAIN ANALYZE SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '84009008787';
+```
+
+![image](https://github.com/user-attachments/assets/776d0e82-5447-42c1-ad00-5cae4131beee)
+
+> Filter: WHERE 절에 정의된 조건으로, 필터링 조건을 만족하는 결과를 찾기 위해 테이블을 스캔함  
+> (cost=9829 rows=972): 쿼리 실행에 예상되는 상대적인 비용과 예상되는 결과 행 수  
+> actual time=29..64.4: 실제로 쿼리를 실행하는 데 걸린 시간으로, 약 35ms 정도 소요됨  
+> rows=1: 결과로 반환된 행 수는 1개임  
+>  
+> Table scan on member: 인덱스를 사용하지 않고 전체 테이블을 검색했음을 의미  
+> (cost=9829 rows=97246): 테이블을 스캔하는 데 소요되는 예상 비용과 예상되는 행의 수  
+> (actual time=0.484..50.2 rows=100000 loops=1): 테이블 스캔 시작부터 끝까지의 실제 실행 시간으로, 50ms 정도 소요됨  
+
+따라서 0.484..64.4로 쿼리 실행에 약 **64ms** 소요되었습니다.
+
+<br/>
+
+### [provider, auth_id] UNIQUE 인덱스를 생성한 후
+
+_실행한 EXPLAIN_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '45001055063';
+```
+![image](https://github.com/user-attachments/assets/562aa290-fe67-4ccb-87e8-6eae57c60acd)
+
+> SIMPLE: 서브쿼리나 UNION 없이 단순 SELECT임을 의미  
+> const: 인덱스가 Primary Key 또는 Unique Index로 하나의 행만 검색된다는 것을 의미  
+> key: 실제로 사용된 인덱스로, provider_auth_id 인덱스가 사용됨  
+> ref: 인덱스된 컬럼을 비교하기 위해 사용된 값으로, 두 개의 상수가 인덱스와 비교되고 있음을 의미  
+> rows: 실행 계획에서 검색될 것으로 예상하는 행 수  
+> filtered: 쿼리 조건에 의해 필터링된 행의 백분율로, 100.00은 모든 행이 조건에 맞음을 의미  
+
+실행 계획 결과 : **provider_auth_id 인덱스를 이용하여 하나의 행만 검색**할 것으로 예상했습니다.
+
+<br/>
+
+_실행한 EXPLAIN ANALYZE_
+``` sql
+EXPLAIN ANALYZE SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '84009008787';
+```
+![image](https://github.com/user-attachments/assets/61a2d0c1-db47-4099-a175-55c71acc1622)
+
+실행 시작부터 끝까지 걸린 총 시간은 약 0.000209 - 0.000167 = 0.000042 초로, 약 **0.042ms** 소요되었습니다.
+
+<br/>
+
+_**결과: 인덱스 있을 때 0.042ms → 인덱스 없을 때 64ms**_
+
+<br/>
+
+## Case 2. 균등한 사용자 1,000,000명 (Google 500,000명 / Kakao 500,000명)
+
+### 인덱스가 존재하지 않는 경우
+
+_실행한 EXPLAIN_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '73101613000';
+```
+
+![image](https://github.com/user-attachments/assets/a84f86bd-ff4d-468d-b40c-494dd6ec6cfc)
+
+실행 계획 결과 : 마찬가지로 **Full Table Scan**이 수행될 것으로 예상했습니다.
+
+<br/>
+
+_실행한 EXPLAIN ANALYZE_
+``` sql
+EXPLAIN ANALYZE SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '7310161300';
+```
+
+![image](https://github.com/user-attachments/assets/b1503983-f638-42b1-ad30-d6a51cf39316)
+
+0.439..302로 쿼리 실행에 약 **302ms** 소요되었습니다.
+
+<br/>
+
+### [provider, auth_id] UNIQUE 인덱스를 생성한 후
+
+_실행한 EXPLAIN_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '73101613000';
+```
+![image](https://github.com/user-attachments/assets/e98dce16-0563-41ea-970e-7970cf6ab1ca)
+
+실행 계획 결과 : 마찬가지로 **provider_auth_id 인덱스를 이용하여 하나의 행만 검색**할 것으로 예상했습니다.
+
+<br/>
+
+_실행한 EXPLAIN ANALYZE_
+``` sql
+EXPLAIN ANALYZE SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '7310161300';
+```
+![image](https://github.com/user-attachments/assets/0cc782b5-7d81-4a43-b0c0-8350de4a37e8)
+
+실행 시작부터 끝까지 걸린 총 시간은 약 0.000333 - 0.000208 = 0.000125초로, 약 **0.125 ms** 소요되었습니다.
+
+<br/>
+
+_**결과: 인덱스 있을 때 0.125ms → 인덱스 없을 때 302ms**_
+
+<br/>
+
+### (인덱스 순서를 바꿔서) [auth_id, provider] UNIQUE 인덱스를 생성한 후
+
+![image](https://github.com/user-attachments/assets/53de2e09-1f98-443a-8f2f-42bd75675fa9)
+> 실행 시간에 큰 차이 없음
+
+마찬가지로 실행 시작부터 끝까지 걸린 총 시간은 약 0.000417 - 0.000292 = 0.000125초로, 약 **0.125 ms** 소요되었습니다.
+
+<br/>
+
+### 순서가 다른 인덱스 두 개가 모두 존재한다면 어떤 인덱스를 사용할까? [auth_id, provider] UNIQUE 인덱스와 [provider, auth_id] UNIQUE 인덱스를 모두 생성한 후
+
+_실행한 EXPLAIN_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '42002135651';
+```
+![image](https://github.com/user-attachments/assets/3f6a4e89-0314-4deb-b376-47902cf21071)
+
+> [provider, auth_id]와 [auth_id, provider] 중에서 [provider, auth_id]를 사용할 것이라고 계획하는 것을 확인할 수 있습니다.
+
+<br/>
+
+## Case 3. 한 쪽으로 치우친 사용자 1,000,000명 (Google 900,000명 / Kakao 100,000명)
+
+### [provider, auth_id]와 [auth_id, provider] 2개의 UNIQUE 인덱스 생성
+
+_실행한 EXPLAIN_  
+_provider = 'GOOGLE'_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'GOOGLE' AND auth_id = '56198121994';
+```
+![image](https://github.com/user-attachments/assets/de0b5ad8-899d-496a-a6de-35929a8dbfaf)
+
+[provider, auth_id]와 [auth_id, provider] 중에서 [provider, auth_id]를 사용할 것이라고 계획하는 것을 확인할 수 있습니다.
+
+<br/>
+
+_실행한 EXPLAIN_  
+_provider = 'KAKAO'_
+``` sql
+EXPLAIN SELECT * FROM member WHERE provider = 'KAKAO' AND auth_id = '77511301629';
+```
+![image](https://github.com/user-attachments/assets/245cda17-d173-4743-8ba3-53b1a3f87673)
+
+마찬가지로 [provider, auth_id]와 [auth_id, provider] 중에서 [provider, auth_id]를 사용할 것이라고 계획하는 것을 확인할 수 있습니다.
+
+최종적으로 **[provider, auth_id] UNIQUE 인덱스**를 데이터베이스에 생성하기로 결정하였습니다.
