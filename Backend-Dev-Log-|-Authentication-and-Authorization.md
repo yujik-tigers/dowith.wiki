@@ -45,6 +45,58 @@ RTR 방식을 적용하면, 클라이언트가 보낸 Refresh Token이 악의적
 
 <br/>
 
+# Refresh Token Rotation 진행 과정
+## JWT Specification
+Access Token의 decoded 헤더와 클레임
+```json
+HEADER
+{
+  "typ": "JWT",
+  "alg": "HS256"
+}
+
+PAYLOAD
+{
+  "iss": "dowith",
+  "iat": 1720757987,
+  "exp": 1720759787,
+  "memberId": 4,
+  "tokenType": "ACCESS"
+}
+```
+
+<br/>
+
+Refresh Token의 헤더와 클레임
+```json
+HEADER
+{
+  "typ": "JWT",
+  "alg": "HS256"
+}
+
+PAYLOAD
+{
+  "iss": "dowith",
+  "iat": 1720757959,
+  "exp": 1721967559,
+  "memberId": 4,
+  "tokenType": "REFRESH"
+}
+```
+<br/>
+
+## Refresh Token Rotation 성공 시의 진행 과정 
+![image](https://github.com/user-attachments/assets/2f468cbf-c09c-49cc-8799-397b4c5d5f01)
+
+<br/>
+
+## Refresh Token Rotation 실패 시의 진행 과정
+![image](https://github.com/user-attachments/assets/9b1a38f4-6d23-4ec7-9911-4d64f8b89c65)
+
+<br/>
+
+
 # 쿼리 테스트
 
 _테스트한 쿼리_
